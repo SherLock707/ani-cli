@@ -46,8 +46,8 @@ while [ $# -gt 0 ]; do
     shift
 done
 eval "set -- $fork_args"
-fork_mpv=""
-[ "$fork_a4k" = 1 ] && fork_mpv="--glsl-shaders=$fork_shaders"
+fork_mpv="--ytdl=no"
+[ "$fork_a4k" = 1 ] && fork_mpv="$fork_mpv --glsl-shaders=$fork_shaders"
 
 fork_tee() {
     case "$*" in
