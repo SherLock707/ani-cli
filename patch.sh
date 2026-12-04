@@ -56,7 +56,7 @@ fork_tee() {
     esac
 }
 
-# miruro id, cover, colour, format, year, sub eps, dub eps, score, status, tmdb id, romaji, english
+# miruro id, cover, colour, format, year, sub eps, dub eps, score, status, tmdb (tv:id or movie:id), romaji, english
 fork_meta() {
     grep 'items:\[' "$1" | sed 's/.*items:\[//; s/\],entityItems:.*//; s/},{id:"/}\n{id:"/g' | awk '
         function v(k, s) {
@@ -73,7 +73,12 @@ fork_meta() {
         }
         function q(k) { return match($0, "[{,]" k ":\"[^\"]*") ? substr($0, RSTART + length(k) + 3, RLENGTH - length(k) - 3) : "" }
         function z(s) { return s == "null" ? "" : s }
-        function t() { return match($0, "tmdb_tv:\\[\"[0-9]+") ? substr($0, RSTART + 10, RLENGTH - 10) : "" }
+        function t(s) {
+            if (!match($0, "tmdb_(tv|movie):\\[\"[0-9]+")) return ""
+            s = substr($0, RSTART + 5, RLENGTH - 5)
+            sub(/:\["/, ":", s)
+            return s
+        }
         v("id") != "" {
             printf "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", v("id"), v("cover_url"), v("cover_color"), v("format"),
                 z(v("season_year")), n("sub"), n("dub"), z(v("average_score")), v("status"), t(), q("romaji"), q("english")
