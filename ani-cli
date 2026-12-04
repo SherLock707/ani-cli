@@ -99,13 +99,18 @@ fork_run() {
                     _next=$(miruro_episodes "$_addr" | grep -A 1 -Fx "$ep_no" | sed -n 2p)
                     [ -n "$_next" ] || exit 0
                     _t=$(printf '%s\n' "$_hits" | grep -m 1 -F "$_addr	" | cut -f 2)
-                    printf '%s\t%s\t%s\t%s\t%s\n' "$_n" "$_addr" "${_t:-$_q}" "$_next" "$ep_no" >"$fork_page.row"
+                    printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$_n" "$_addr" "${_t:-$_q}" "$_next" "$ep_no" "$anime_id" >"$fork_page.row"
                     fork_join "$fork_page.row" 2 "$fork_page.meta" >"$fork_page.out"
                 ) &
                 [ $((_n % 4)) -eq 0 ] && wait
             done <"$fork_page.hist"
             wait
             cat "$fork_page".*.out 2>/dev/null | sort -t "$(printf '\t')" -k1,1nr | cut -f 2-
+            ;;
+        forget)
+            [ -n "$query" ] || die "missing history id"
+            grep -vF "	$query	" "$histfile" >"$fork_page"
+            cat "$fork_page" >"$histfile"
             ;;
         play)
             anime_id=$query
@@ -119,7 +124,7 @@ fork_run() {
             case "$player_function" in debug | download) ;; *) dep_ch "${player_function%% *}" ;; esac
             play_episode
             ;;
-        *) die "unknown --ui command: $fork_ui (search, episodes, continue, play)" ;;
+        *) die "unknown --ui command: $fork_ui (search, episodes, continue, forget, play)" ;;
     esac
     exit 0
 }
@@ -200,8 +205,8 @@ help_info() {
         Play dubbed version
       -4, --anime4k
         Play with Anime4K Mode A shaders (mpv and syncplay)
-      --ui <search|episodes|continue|play>
-        Tab separated output for scripts: search <query>, episodes <id>, continue [recent, 12], play <id> -e <ep> [--title <name>]
+      --ui <search|episodes|continue|forget|play>
+        Tab separated output for scripts: search <query>, episodes <id>, continue [recent, 12] (adds the history id), forget <history id>, play <id> -e <ep> [--title <name>]
       --rofi
         Use rofi instead of fzf for the interactive menu
       --dmenu
