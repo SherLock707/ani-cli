@@ -2,7 +2,113 @@
 
 version_number="5.2.1"
 
-mpv_args="--glsl-shaders=\"~~/shaders/Anime4K_Clamp_Highlights.glsl:~~/shaders/Anime4K_Restore_CNN_VL.glsl:~~/shaders/Anime4K_Upscale_CNN_x2_VL.glsl:~~/shaders/Anime4K_AutoDownscalePre_x2.glsl:~~/shaders/Anime4K_AutoDownscalePre_x4.glsl:~~/shaders/Anime4K_Upscale_CNN_x2_M.glsl\""
+# fork: added by patch.sh
+fork_a4k=0 fork_ui="" fork_title="" fork_args=""
+fork_shaders="~~/shaders/Anime4K_Clamp_Highlights.glsl:~~/shaders/Anime4K_Restore_CNN_VL.glsl:~~/shaders/Anime4K_Upscale_CNN_x2_VL.glsl:~~/shaders/Anime4K_AutoDownscalePre_x2.glsl:~~/shaders/Anime4K_AutoDownscalePre_x4.glsl:~~/shaders/Anime4K_Upscale_CNN_x2_M.glsl"
+fork_quote() { printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"; }
+fork_need() { [ "$1" -ge 2 ] || { printf 'missing argument!\n' >&2 && exit 1; }; }
+while [ $# -gt 0 ]; do
+    case "$1" in
+        -4 | --anime4k) fork_a4k=1 ;;
+        --title) fork_need $# && fork_title="$2" && shift ;;
+        --ui) fork_need $# && fork_ui="$2" && shift ;;
+        -U | --update) printf 'This is the patched fork: update it with patch.sh --pull --install\n' >&2 && exit 1 ;;
+        -q | --quality | -S | --select-nth | -e | --episode | -r | --range)
+            fork_need $# && fork_args="$fork_args $(fork_quote "$1") $(fork_quote "$2")" && shift ;;
+        *) fork_args="$fork_args $(fork_quote "$1")" ;;
+    esac
+    shift
+done
+eval "set -- $fork_args"
+fork_mpv=""
+[ "$fork_a4k" = 1 ] && fork_mpv="--glsl-shaders=$fork_shaders"
+
+fork_tee() {
+    case "$*" in
+        */search*) $fork_curl "$@" | tee "$fork_page" ;;
+        *) $fork_curl "$@" ;;
+    esac
+}
+
+# miruro id, cover, colour, format, year, sub eps, dub eps, score, status, tmdb id
+fork_meta() {
+    grep 'items:\[' "$1" | sed 's/.*items:\[//; s/\],entityItems:.*//; s/},{id:"/}\n{id:"/g' | awk '
+        function v(k, s) {
+            if (!match($0, "[{,]" k ":\"?[^\",}]*")) return ""
+            s = substr($0, RSTART + length(k) + 2, RLENGTH - length(k) - 2)
+            sub(/^"/, "", s)
+            return s
+        }
+        function n(k, e) {
+            if (!match($0, "episode_counts:{[^}]*}")) return ""
+            e = substr($0, RSTART, RLENGTH)
+            if (!match(e, "[{,]" k ":[0-9]+")) return ""
+            return substr(e, RSTART + length(k) + 2, RLENGTH - length(k) - 2)
+        }
+        function z(s) { return s == "null" ? "" : s }
+        function t() { return match($0, "tmdb_tv:\\[\"[0-9]+") ? substr($0, RSTART + 10, RLENGTH - 10) : "" }
+        v("id") != "" {
+            printf "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", v("id"), v("cover_url"), v("cover_color"), v("format"),
+                v("season_year"), n("sub"), n("dub"), z(v("average_score")), v("status"), t()
+        }'
+}
+
+# $1 = rows, $2 = field holding the ani-cli id, $3 = fork_meta output
+fork_join() {
+    awk -F '\t' -v OFS='\t' -v k="$2" 'FILENAME == ARGV[1] { m[$1] = $0; next }
+        { split($k, p, ":"); r = $0; if (p[2] in m) { x = m[p[2]]; sub(/^[^\t]*\t/, "", x); r = r OFS x }; print r }' "$3" "$1"
+}
+
+fork_run() {
+    fork_curl=$curl_exe
+    curl_exe=fork_tee
+    fork_page=$(mktemp)
+    trap 'rm -f "$fork_page" "$fork_page".*' EXIT
+    case "$fork_ui" in
+        search)
+            [ -n "$query" ] || die "missing query"
+            miruro_search "$query" >"$fork_page.list" || exit 1
+            fork_meta "$fork_page" >"$fork_page.meta"
+            fork_join "$fork_page.list" 1 "$fork_page.meta"
+            ;;
+        episodes)
+            [ -n "$query" ] || die "missing id"
+            miruro_episodes "$query"
+            ;;
+        continue)
+            _n=0
+            while IFS="$(printf '\t')" read -r ep_no anime_id anime_title _ || [ -n "$ep_no" ]; do
+                _n=$((_n + 1))
+                (
+                    fork_page="$fork_page.$_n"
+                    _r=$(process_hist_entry) || exit 0
+                    [ -f "$fork_page" ] && fork_meta "$fork_page" >"$fork_page.meta" || : >"$fork_page.meta"
+                    _id=${_r%%"	"*}
+                    _t=${_r#*"	"}
+                    printf '%s\t%s\t%s\t%s\t%s\n' "$_n" "$_id" "${_t% - episode *}" "${_t##* - episode }" "$ep_no" >"$fork_page.row"
+                    fork_join "$fork_page.row" 2 "$fork_page.meta" >"$fork_page.out"
+                ) &
+            done <"$histfile"
+            wait
+            cat "$fork_page".*.out 2>/dev/null | sort -t "$(printf '\t')" -k1,1nr | cut -f 2-
+            ;;
+        play)
+            anime_id=$query
+            [ -n "$anime_id" ] || die "missing id"
+            [ -n "$ep_no" ] || die "missing episode (-e)"
+            anime_title=${fork_title:-$(grep -m 1 -F "	al:${anime_id%%:*}	" "$histfile" | cut -f 3)}
+            anime_title=${anime_title:-$anime_id}
+            ep_list="$(miruro_episodes "$anime_id")" || exit 1
+            printf "%s\n" "$ep_list" | grep -qFx "$ep_no" || die "Invalid episode!"
+            curl_exe=$fork_curl
+            case "$player_function" in debug | download) ;; *) dep_ch "${player_function%% *}" ;; esac
+            play_episode
+            ;;
+        *) die "unknown --ui command: $fork_ui (search, episodes, continue, play)" ;;
+    esac
+    exit 0
+}
+# fork: end
 
 # UI
 
@@ -77,6 +183,10 @@ help_info() {
         Specify the number of episodes to watch
       --dub
         Play dubbed version
+      -4, --anime4k
+        Play with Anime4K Mode A shaders (mpv and syncplay)
+      --ui <search|episodes|continue|play>
+        Tab separated output for scripts: search <query>, episodes <id>, continue, play <id> -e <ep> [--title <name>]
       --rofi
         Use rofi instead of fzf for the interactive menu
       --dmenu
@@ -414,12 +524,12 @@ play_episode() {
         debug) printf "All links:\n%s\nSelected link:\n%s\nAudio:\n%s\nSubtitles:\n%s\n" "$links" "$video_link" "$audio_link" "$sub_link" ;;
         android_mpv) android_mpv ;;
         android_vlc) nohup am start --user 0 -a android.intent.action.VIEW -d "$video_link" -n org.videolan.vlc/org.videolan.vlc.gui.video.VideoPlayerActivity -e "title" "${anime_title} Episode ${ep_no}" $player_extra_flags >/dev/null 2>&1 & ;;
-        *flatpak*mpv*) flatpak run io.mpv.Mpv --referrer="$refr" ${_hdr:+"$_hdr"} ${_hls_flag:+"$_hls_flag"} ${audio_link:+--audio-file="$audio_link"} ${sub_link:+--sub-file="$sub_link"} $skip_flag $player_extra_flags --force-media-title="${anime_title} Episode ${ep_no}" "$video_link" >/dev/null 2>&1 & ;;
+        *flatpak*mpv*) flatpak run io.mpv.Mpv --referrer="$refr" ${_hdr:+"$_hdr"} ${_hls_flag:+"$_hls_flag"} ${audio_link:+--audio-file="$audio_link"} ${sub_link:+--sub-file="$sub_link"} $skip_flag $fork_mpv $player_extra_flags --force-media-title="${anime_title} Episode ${ep_no}" "$video_link" >/dev/null 2>&1 & ;;
         *mpv*)
             if [ "$no_detach" = 0 ]; then
-                nohup $player_function --referrer="$refr" ${_hdr:+"$_hdr"} ${_hls_flag:+"$_hls_flag"} ${audio_link:+--audio-file="$audio_link"} ${sub_link:+--sub-file="$sub_link"} $mpv_args $skip_flag $player_extra_flags --force-media-title="${anime_title} Episode ${ep_no}" "$video_link" >/dev/null 2>&1 &
+                nohup $player_function --referrer="$refr" ${_hdr:+"$_hdr"} ${_hls_flag:+"$_hls_flag"} ${audio_link:+--audio-file="$audio_link"} ${sub_link:+--sub-file="$sub_link"} $skip_flag $fork_mpv $player_extra_flags --force-media-title="${anime_title} Episode ${ep_no}" "$video_link" >/dev/null 2>&1 &
             else
-                $player_function --referrer="$refr" ${_hdr:+"$_hdr"} ${_hls_flag:+"$_hls_flag"} ${audio_link:+--audio-file="$audio_link"} ${sub_link:+--sub-file="$sub_link"} $mpv_args $skip_flag $player_extra_flags --force-media-title="${anime_title} Episode ${ep_no}" "$video_link"
+                $player_function --referrer="$refr" ${_hdr:+"$_hdr"} ${_hls_flag:+"$_hls_flag"} ${audio_link:+--audio-file="$audio_link"} ${sub_link:+--sub-file="$sub_link"} $skip_flag $fork_mpv $player_extra_flags --force-media-title="${anime_title} Episode ${ep_no}" "$video_link"
                 mpv_exitcode=$?
                 [ "$exit_after_play" = 1 ] && [ -z "$_range" ] && exit "$mpv_exitcode"
             fi
@@ -436,7 +546,7 @@ play_episode() {
             fi
             ;;
         *vlc*) nohup $player_function --http-referrer="$refr" $player_extra_flags --play-and-exit --meta-title="${anime_title} Episode ${ep_no}" "$video_link" ":input-slave=${sub_link}${audio_link:+${sub_link:+#}$audio_link}" >/dev/null 2>&1 & ;;
-        *yncpla*) nohup $player_function $player_extra_flags "$video_link" -- $skip_flag --referrer="$refr" ${_hdr:+"$_hdr"} ${_hls_flag:+"$_hls_flag"} ${audio_link:+--audio-file="$audio_link"} ${sub_link:+--sub-file="$sub_link"} --force-media-title="${anime_title} Episode ${ep_no}" >/dev/null 2>&1 & ;;
+        *yncpla*) nohup $player_function $player_extra_flags "$video_link" -- $skip_flag $fork_mpv --referrer="$refr" ${_hdr:+"$_hdr"} ${_hls_flag:+"$_hls_flag"} ${audio_link:+--audio-file="$audio_link"} ${sub_link:+--sub-file="$sub_link"} --force-media-title="${anime_title} Episode ${ep_no}" >/dev/null 2>&1 & ;;
         download) "$player_function" "$video_link" "${anime_title} Episode ${ep_no}" $player_extra_flags ;;
         catt) nohup catt cast $player_extra_flags "$video_link" >/dev/null 2>&1 & ;;
         iSH)
@@ -602,6 +712,7 @@ done
 [ "$menu_program" = "fzf" ] && menu_multi_flag="-m"
 [ "$menu_program" = "rofi" ] && menu_multi_flag="-multi-select"
 
+[ -n "$fork_ui" ] && fork_run
 info "Checking dependencies..."
 dep_ch "sed"
 dep_ch "grep"
