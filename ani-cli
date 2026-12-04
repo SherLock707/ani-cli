@@ -20,7 +20,7 @@ while [ $# -gt 0 ]; do
     shift
 done
 eval "set -- $fork_args"
-fork_mpv="--ytdl=no"
+fork_mpv="--ytdl=no --script-opts-append=refract-stream=yes"
 [ "$fork_a4k" = 1 ] && fork_mpv="$fork_mpv --glsl-shaders=$fork_shaders"
 
 fork_tee() {
@@ -30,7 +30,7 @@ fork_tee() {
     esac
 }
 
-# miruro id, cover, colour, format, year, sub eps, dub eps, score, status, tmdb id
+# miruro id, cover, colour, format, year, sub eps, dub eps, score, status, tmdb id, romaji, english
 fork_meta() {
     grep 'items:\[' "$1" | sed 's/.*items:\[//; s/\],entityItems:.*//; s/},{id:"/}\n{id:"/g' | awk '
         function v(k, s) {
@@ -45,11 +45,12 @@ fork_meta() {
             if (!match(e, "[{,]" k ":[0-9]+")) return ""
             return substr(e, RSTART + length(k) + 2, RLENGTH - length(k) - 2)
         }
+        function q(k) { return match($0, "[{,]" k ":\"[^\"]*") ? substr($0, RSTART + length(k) + 3, RLENGTH - length(k) - 3) : "" }
         function z(s) { return s == "null" ? "" : s }
         function t() { return match($0, "tmdb_tv:\\[\"[0-9]+") ? substr($0, RSTART + 10, RLENGTH - 10) : "" }
         v("id") != "" {
-            printf "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", v("id"), v("cover_url"), v("cover_color"), v("format"),
-                v("season_year"), n("sub"), n("dub"), z(v("average_score")), v("status"), t()
+            printf "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", v("id"), v("cover_url"), v("cover_color"), v("format"),
+                z(v("season_year")), n("sub"), n("dub"), z(v("average_score")), v("status"), t(), q("romaji"), q("english")
         }'
 }
 
@@ -76,19 +77,33 @@ fork_run() {
             miruro_episodes "$query"
             ;;
         continue)
+            case "$query" in '' | *[!0-9]*) query=12 ;; esac
+            tail -n "$query" "$histfile" >"$fork_page.hist"
             _n=0
             while IFS="$(printf '\t')" read -r ep_no anime_id anime_title _ || [ -n "$ep_no" ]; do
                 _n=$((_n + 1))
                 (
                     fork_page="$fork_page.$_n"
-                    _r=$(process_hist_entry) || exit 0
-                    [ -f "$fork_page" ] && fork_meta "$fork_page" >"$fork_page.meta" || : >"$fork_page.meta"
-                    _id=${_r%%"	"*}
-                    _t=${_r#*"	"}
-                    printf '%s\t%s\t%s\t%s\t%s\n' "$_n" "$_id" "${_t% - episode *}" "${_t##* - episode }" "$ep_no" >"$fork_page.row"
+                    _al=${anime_id#al:}
+                    _q=$(printf '%s' "$anime_title" | sed -E 's/ \([0-9]*\}? episodes\)//; s/ \([0-9]{4}\)$//')
+                    _hits=$(miruro_search "$_q") || exit 0
+                    fork_meta "$fork_page" >"$fork_page.meta"
+                    case "$_al" in
+                        *[!0-9]*)
+                            _mid=$(awk -F '\t' -v t="$_q" 'tolower($11) == tolower(t) || tolower($12) == tolower(t) { print $1; exit }' "$fork_page.meta")
+                            [ -n "$_mid" ] && _addr=$(printf '%s\n' "$_hits" | grep -m 1 -F ":$_mid:" | cut -f 1)
+                            ;;
+                        *) _addr=$(printf '%s\n' "$_hits" | grep -m 1 "^$_al:" | cut -f 1) ;;
+                    esac
+                    [ -n "$_addr" ] || exit 0
+                    _next=$(miruro_episodes "$_addr" | grep -A 1 -Fx "$ep_no" | sed -n 2p)
+                    [ -n "$_next" ] || exit 0
+                    _t=$(printf '%s\n' "$_hits" | grep -m 1 -F "$_addr	" | cut -f 2)
+                    printf '%s\t%s\t%s\t%s\t%s\n' "$_n" "$_addr" "${_t:-$_q}" "$_next" "$ep_no" >"$fork_page.row"
                     fork_join "$fork_page.row" 2 "$fork_page.meta" >"$fork_page.out"
                 ) &
-            done <"$histfile"
+                [ $((_n % 4)) -eq 0 ] && wait
+            done <"$fork_page.hist"
             wait
             cat "$fork_page".*.out 2>/dev/null | sort -t "$(printf '\t')" -k1,1nr | cut -f 2-
             ;;
@@ -186,7 +201,7 @@ help_info() {
       -4, --anime4k
         Play with Anime4K Mode A shaders (mpv and syncplay)
       --ui <search|episodes|continue|play>
-        Tab separated output for scripts: search <query>, episodes <id>, continue, play <id> -e <ep> [--title <name>]
+        Tab separated output for scripts: search <query>, episodes <id>, continue [recent, 12], play <id> -e <ep> [--title <name>]
       --rofi
         Use rofi instead of fzf for the interactive menu
       --dmenu
